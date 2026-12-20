@@ -789,11 +789,15 @@ def download_file(file_id: str, dest_path: str) -> bool:
     return False
 
 
+MEDIAFIRE_LAST_FAILURE = ""
+
+
 def mediafire_download(file_id: str, dest_path: str) -> bool:
     """Download a file from MediaFire by resolving direct link from public page."""
-    global FILE_NAME
+    global FILE_NAME, MEDIAFIRE_LAST_FAILURE
     import re
 
+    MEDIAFIRE_LAST_FAILURE = ""
     quickkey = file_id.replace("mf_", "").strip()
     page_url = SOURCE_URL if (SOURCE_URL and "mediafire.com" in SOURCE_URL) else f"https://www.mediafire.com/file/{quickkey}"
 
@@ -807,7 +811,22 @@ def mediafire_download(file_id: str, dest_path: str) -> bool:
         session = requests.Session()
         resp = session.get(page_url, headers=headers, timeout=30)
         if resp.status_code != 200:
-            print(f"  MediaFire page returned HTTP {resp.status_code}")
+            cf_mitigated = ""
+            if getattr(resp, "headers", None):
+                for hk, hv in resp.headers.items():
+                    if hk.lower() == "cf-mitigated":
+                        cf_mitigated = str(hv).lower()
+                        break
+            body_head = (getattr(resp, "text", "") or "")[:2000].lower()
+            if resp.status_code == 403 and ("challenge" in cf_mitigated or "just a moment" in body_head or "cf_chl_opt" in body_head):
+                MEDIAFIRE_LAST_FAILURE = "cf_challenge"
+                print("  MediaFire page blocked by Cloudflare challenge (HTTP 403)")
+            elif resp.status_code == 403:
+                MEDIAFIRE_LAST_FAILURE = "http_403"
+                print("  MediaFire page returned HTTP 403")
+            else:
+                MEDIAFIRE_LAST_FAILURE = f"http_{resp.status_code}"
+                print(f"  MediaFire page returned HTTP {resp.status_code}")
             return False
 
         html = resp.text
@@ -2195,6 +2214,11 @@ def main():
                 # block. It lifts on its own, usually within a day.
                 report_error("Google is blocking downloads of this file right now (too many downloads). "
                              "It will be tried again later.", reason="google_blocked")
+            elif MEDIAFIRE_LAST_FAILURE == "cf_challenge":
+                # MediaFire returned a Cloudflare challenge (HTTP 403) to the
+                # runner; retrying immediately burns runners for the same block.
+                report_error("MediaFire blocked the build server with a Cloudflare challenge (HTTP 403). "
+                             "It will be tried again later.", reason="mediafire_blocked")
             else:
                 report_error("All download methods failed. File may be restricted or quota fully exhausted.")
             sys.exit(1)

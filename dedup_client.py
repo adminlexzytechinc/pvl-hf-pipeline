@@ -27,6 +27,7 @@ import urllib.request
 
 DEDUP_API_URL = os.environ.get("DEDUP_API_URL", "").strip().rstrip("/")
 DEDUP_API_TOKEN = os.environ.get("DEDUP_API_TOKEN", "").strip()  # a pasted secret can carry a stray newline
+USER_AGENT = "PVL-Build-Worker/1.0"
 TIMEOUT = 15
 
 # 8 MB reads: large enough that hashing a 4.5 GB file is I/O bound rather than
@@ -57,6 +58,7 @@ def _post(action: str, payload: dict) -> tuple[int, dict]:
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("X-Index-Token", DEDUP_API_TOKEN)
+    req.add_header("User-Agent", USER_AGENT)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
