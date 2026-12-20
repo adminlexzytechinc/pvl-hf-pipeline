@@ -1,17 +1,66 @@
 name: Cleanup Old Runs
 on:
   schedule:
-    - cron: '0 3 * * *'  # Daily at 3 AM UTC
+    - cron: '0 3 * * 0'  # Weekly on Sunday at 3 AM UTC (not daily)
   workflow_dispatch: {}   # Manual trigger from Actions tab
+
+permissions:
+  actions: write
 
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
       - name: Delete old workflow runs
-        uses: Mattraks/delete-workflow-runs@v2
-        with:
-          token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          retain_days: 3
-          keep_minimum_runs: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          THIS_RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          repo = os.environ["REPO"]
+          this_run = str(os.environ.get("THIS_RUN_ID", ""))
+          cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat().replace("+00:00", "Z")
+
+          def api(args):
+              out = subprocess.check_output(["gh", "api", *args], text=True)
+              return json.loads(out) if out.strip() else {}
+
+          workflows = api([f"repos/{repo}/actions/workflows"]).get("workflows", [])
+          deleted = 0
+          for wf in workflows:
+              wf_id = wf["id"]
+              path = wf.get("path", "")
+              is_cleanup = path.endswith("/cleanup.yml")
+              # Keep only this run for cleanup.yml (stops it piling up copies of itself).
+              # Keep at least 3 completed runs for other workflows; delete older than 7 days.
+              keep_min = 0 if is_cleanup else 3
+              runs = []
+              page = 1
+              while True:
+                  data = api([f"repos/{repo}/actions/workflows/{wf_id}/runs?status=completed&per_page=100&page={page}"])
+                  batch = data.get("workflow_runs", [])
+                  if not batch:
+                      break
+                  runs.extend(batch)
+                  if len(batch) < 100:
+                      break
+                  page += 1
+              runs.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+              to_delete = []
+              for idx, r in enumerate(runs):
+                  if str(r.get("id")) == this_run:
+                      continue
+                  if is_cleanup:
+                      to_delete.append(r)
+                  elif idx >= keep_min and r.get("created_at", "") < cutoff:
+                      to_delete.append(r)
+              for r in to_delete:
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/runs/{r['id']}"], check=False)
+                  deleted += 1
+              if to_delete:
+                  print(f"{path}: deleted {len(to_delete)} run(s)")
+          print(f"Total deleted: {deleted}")
+          PY

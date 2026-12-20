@@ -98,6 +98,8 @@ class H(BaseHTTPRequestHandler):
                  'hf_path': base + '/datasets/x/resolve/main/mf_lb7/Tecno_Pouvoir_3_LB7.zip'},
                 {'file_id': 'gone', 'file_name': 'missing.zip', 'repo_slug': 'fw-1',
                  'hf_path': base + '/datasets/x/resolve/main/gone/missing.zip'},
+                {'file_id': 'boom', 'file_name': 'error500.zip', 'repo_slug': 'fw-1',
+                 'hf_path': base + '/datasets/x/resolve/main/boom/error500.zip'},
             ]}})
         if 'pvl_build_progress' in self.path:
             STATE['reports'].append(data)
@@ -108,7 +110,8 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get('Authorization') != 'Bearer hf_fw1':
             self.send_response(401); self.end_headers(); return
         if 'mf_lb7' not in self.path:
-            self.send_response(404); self.end_headers(); return
+            code = 500 if 'boom' in self.path else 404
+            self.send_response(code); self.end_headers(); return
         a, _, b = self.headers['Range'][6:].partition('-')
         a, b = int(a), min(int(b), len(STORED) - 1)
         chunk = STORED[a:b + 1]
@@ -141,7 +144,10 @@ ok(f.get('android') == '8.1' and f.get('security_patch') == '2020-08' and f.get(
 ok('recovery.img' in f.get('model_source', '') and 'preloader' not in f.get('model_source', ''),
    "the model is the phone's own (recovery settings), not the preloader's name", f.get('model_source'))
 ok(rep.get('mf_lb7', {}).get('stage') == 'facts', 'sent as a "facts" report (writes only the details)')
-ok('gone' not in rep and rc == 1, 'a file that cannot be read is reported as FAILED, not sent', rc)
+ok(rep.get('gone', {}).get('fw_facts', {}).get('missing') == '404'
+   and bool(rep.get('gone', {}).get('fw_facts', {}).get('checked')),
+   'a 404 deleted file is marked missing+checked so it never blocks future backfills', rep.get('gone'))
+ok('boom' not in rep and rc == 1, 'a non-404 error (500) is still reported as FAILED, not sent', rc)
 ok(STATE['bytes'] < len(STORED), 'read %d of %d bytes (only the index and small parts)' % (STATE['bytes'], len(STORED)))
 ok(bf.token_for('fw-1', {'fw-1': 'hf_fw1'}, 'x') == 'hf_fw1' and bf.token_for('fw-9', {}, 'x') == 'x',
    "each repo's own token, else HF_TOKEN")

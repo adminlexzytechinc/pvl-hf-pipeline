@@ -94,13 +94,24 @@ def main(argv=None):
 
     files = todo(site, secret, args.limit, args.recheck)
     print("%d stored file(s) without Gold card details" % len(files))
-    done = empty = failed = 0
+    done = empty = missing = failed = 0
     for f in files:
         fid, url = f.get("file_id"), f.get("hf_path")
         label = f.get("file_name") or fid
         try:
             facts = read_facts(url, token_for(f.get("repo_slug"), accounts, fallback))
-        except (RemoteZipError, requests.RequestException, ValueError) as e:
+        except RemoteZipError as e:
+            if "returned 404" in str(e):
+                missing += 1
+                facts = {"checked": datetime.date.today().isoformat(), "missing": "404"}
+                print("  missing %s: %s (marked checked so it does not block future runs)" % (label, e))
+                if not args.dry_run and not report(site, secret, fid, facts):
+                    print("          (WordPress did not accept the report)")
+                continue
+            failed += 1
+            print("  FAILED  %s: %s" % (label, e))
+            continue
+        except (requests.RequestException, ValueError) as e:
             failed += 1
             print("  FAILED  %s: %s" % (label, e))
             continue
@@ -114,8 +125,8 @@ def main(argv=None):
             print("  read    %s: %s" % (label, shown))
         if not args.dry_run and not report(site, secret, fid, facts):
             print("          (WordPress did not accept the report)")
-    print("\n%d with details, %d with nothing readable, %d failed%s"
-          % (done, empty, failed, " -- DRY RUN, nothing sent" if args.dry_run else ""))
+    print("\n%d with details, %d with nothing readable, %d missing (404), %d failed%s"
+          % (done, empty, missing, failed, " -- DRY RUN, nothing sent" if args.dry_run else ""))
     return 0 if failed == 0 else 1
 
 
