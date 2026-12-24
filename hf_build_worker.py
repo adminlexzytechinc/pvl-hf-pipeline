@@ -47,6 +47,7 @@ from source_labels import source_label
 import dedup_client
 import name_composer
 import payload_reader
+import zip_compress
 import zip_passthrough
 import nested_archive
 import disk_plan
@@ -977,7 +978,7 @@ def gas_try_copy(file_id: str, dest_path: str) -> bool:
         return success
 
     except Exception as e:
-        print(f"  GAS copy error: {e}")
+        print(f"  GAS copy error: {type(e).__name__}")   # the text would hold the secret
         return False
 
 
@@ -1004,7 +1005,7 @@ def gas_poll_takeout(job_id: str, budget_s: int = 900) -> dict:
             }, timeout=60)
             data = r.json()
         except Exception as e:
-            print(f"  Takeout poll error: {e}")
+            print(f"  Takeout poll error: {type(e).__name__}")
             continue
         if data.get("success") and data.get("signedUrl"):
             print(f"  Takeout job finished after {spent}s: "
@@ -1157,7 +1158,7 @@ def gas_try_folder_download(file_id: str, dest_path: str) -> bool:
         return success
 
     except Exception as e:
-        print(f"  GAS folder error: {e}")
+        print(f"  GAS folder error: {type(e).__name__}")
         return False
 
 
@@ -1714,21 +1715,16 @@ def repack_staging_to_zip(staging_dir: str, output_zip_path: str, root_folder: s
     a single top-level folder inside the ZIP. With consume, each file is
     deleted once it is in the ZIP, so the disk holds one copy, not two.
     """
-    CHUNK_SIZE = 64 * 1024 * 1024  # 64MB streaming buffer
-    with zipfile.ZipFile(output_zip_path, "w", zipfile.ZIP_STORED, allowZip64=True) as out_zip:
+    # CHANGED 2026-12-24: compressed (zip_compress.py). It was stored raw, so a
+    # 9.6 GB .7z was served to visitors as a 12.8 GB zip.
+    with zip_compress.CompressedZip(output_zip_path) as out_zip:
         for root, _, files in os.walk(staging_dir):
             for fname in files:
                 fpath = os.path.join(root, fname)
                 rel_path = os.path.relpath(fpath, staging_dir).replace("\\", "/")
                 if root_folder:
                     rel_path = f"{root_folder}/{rel_path}"
-                with open(fpath, "rb") as src, \
-                     out_zip.open(rel_path, "w", force_zip64=True) as dst:
-                    while True:
-                        chunk = src.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        dst.write(chunk)
+                out_zip.add_file(fpath, rel_path)
                 if consume:
                     os.remove(fpath)
 
@@ -1816,7 +1812,8 @@ def find_password_locked(staging_dir: str) -> str:
 
 def process_archive(source_path: str, output_path: str, original_name: str,
                     root_folder: str = "", clean_output_path: str = "",
-                    add_branding: bool = True, consume_source: bool = False) -> dict:
+                    add_branding: bool = True, consume_source: bool = False,
+                    facts_out: dict = None) -> dict:
     """
     Extract archive (.rar, .7z, .zip, .tar), filter exclusions,
     restructure into firmware/ subfolder, optionally add brand text files,
@@ -1840,6 +1837,9 @@ def process_archive(source_path: str, output_path: str, original_name: str,
             lets a 32 GB 7z fit on the runner. The caller has already hashed
             the download and does not read it again.
     """
+    # facts_out, when given, receives the Gold card's details read from the
+    # unpacked files (disk_facts). Empty when the zip was copied directly.
+    #
     # ADDED 2026-09-24: a ZIP is repacked by copying its compressed bytes
     # (zip_passthrough.py) -- no 25% growth, no extraction, seconds not
     # minutes. Same files in the same places; anything it has not been proven
@@ -1901,6 +1901,8 @@ def process_archive(source_path: str, output_path: str, original_name: str,
         if not extracted:
             raise RuntimeError(f"Could not extract archive {original_name}")
 
+        nested_archive.remove_links(staging_dir)
+
         if consume_source:
             os.unlink(source_path)
 
@@ -1919,6 +1921,9 @@ def process_archive(source_path: str, output_path: str, original_name: str,
         # Remove excluded files only -- NO renaming of internal filenames
         report_progress("processing", 83, "Removing exclusions...", force=True)
         stats = filter_and_clean_staging(staging_dir)
+
+        if facts_out is not None:
+            facts_out.update(disk_facts(staging_dir))
 
         # Move all files into firmware/ subfolder (no branding yet)
         restructure_staging_for_packaging(staging_dir, add_branding=False)
@@ -2066,6 +2071,31 @@ def archive_facts(raw_path: str, entries: list, payload: dict) -> dict:
     return facts
 
 
+def disk_facts(folder: str) -> dict:
+    """The Gold card's details, read from the unpacked files (2026-12-24).
+
+    A 7z/rar cannot be read from the middle, so what sits inside super.img or
+    a .pac was only found later, by the backfill, in the uncompressed copy on
+    storage. The copy is compressed now; here every file can still be read
+    anywhere. Never fails a build."""
+    try:
+        paths = {}
+        for root, _, files in os.walk(folder):
+            for f in files:
+                full = os.path.join(root, f)
+                paths[os.path.relpath(full, folder).replace("\\", "/")] = full
+
+        def read(name, limit):
+            with open(paths[name], "rb") as fh:
+                return fh.read(limit)
+
+        payload = payload_reader.read_payload([{"name": n, "size": os.path.getsize(p)} for n, p in paths.items()])
+        return firmware_facts.collect(list(paths), read, payload or {}, lambda n: open(paths[n], "rb"))
+    except Exception as e:
+        print(f"  Card details not read from the unpacked files ({e})")
+        return {}
+
+
 def package_standalone_file(raw_path: str, output_path: str, original_name: str,
                            root_folder: str = "", add_branding: bool = True):
     """
@@ -2079,28 +2109,21 @@ def package_standalone_file(raw_path: str, output_path: str, original_name: str,
     """
     report_progress("processing", 82, "Packaging standalone file...", force=True)
 
-    CHUNK_SIZE = 64 * 1024 * 1024
     firmware_prefix = f"{root_folder}/firmware" if root_folder else "firmware"
     root_prefix = root_folder if root_folder else ""
 
-    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_STORED, allowZip64=True) as out_zip:
+    with zip_compress.CompressedZip(output_path) as out_zip:
         # Write the firmware file into firmware/ subfolder with its original name
         inner_path = f"{firmware_prefix}/{original_name}"
-        with open(raw_path, "rb") as src, \
-             out_zip.open(inner_path, "w", force_zip64=True) as dst:
-            while True:
-                chunk = src.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                dst.write(chunk)
+        out_zip.add_file(raw_path, inner_path)
 
         # Write branding files at root level (outside firmware/).
         # Skipped under SERVE_TIME_BRANDING -- the Worker appends them instead.
         if add_branding:
             brand_prefix = f"{root_prefix}/" if root_prefix else ""
-            out_zip.writestr(f"{brand_prefix}Downloaded from {BRAND_NAME}.txt", WATERMARK_BRAND)
-            out_zip.writestr(f"{brand_prefix}README - Download Info.txt", WATERMARK_README)
-            out_zip.writestr(f"{brand_prefix}{BRAND_NAME}.url", WATERMARK_URL)
+            out_zip.add_bytes(f"{brand_prefix}Downloaded from {BRAND_NAME}.txt", WATERMARK_BRAND.encode("utf-8"))
+            out_zip.add_bytes(f"{brand_prefix}README - Download Info.txt", WATERMARK_README.encode("utf-8"))
+            out_zip.add_bytes(f"{brand_prefix}{BRAND_NAME}.url", WATERMARK_URL.encode("utf-8"))
 
     print(f"  Packaged standalone file: {original_name} (unchanged name)")
 
@@ -2385,18 +2408,22 @@ def main():
         if no_room:
             raise RuntimeError(no_room)
 
+        unpacked_facts = {}
         if is_archive:
             stats = process_archive(raw_path, processed_path, original_name,
                                     root_folder=root_folder,
                                     clean_output_path=clean_path if DUAL_BUILD else "",
                                     add_branding=not SERVE_TIME_BRANDING,
-                                    consume_source=True)
+                                    consume_source=True, facts_out=unpacked_facts)
         else:
             package_standalone_file(raw_path, processed_path, original_name,
                                    root_folder=root_folder,
                                    add_branding=not SERVE_TIME_BRANDING)
 
         processed_size = os.path.getsize(processed_path)
+        # What the archive itself could not show is taken from its unpacked files.
+        for k, v in unpacked_facts.items():
+            fw_facts.setdefault(k, v)
 
         # The details could not be read through an archive inside the archive;
         # the finished zip holds the firmware itself, so read them from it.

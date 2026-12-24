@@ -88,6 +88,33 @@ def _staging_files(staging_dir):
     return out
 
 
+def remove_links(folder, log=print):
+    """Make an unpacked package safe to read (2026-12-24). An archive can hold
+    a link to a file of the build machine (/proc/self/environ); following it
+    would publish that file. A link to a file of the package becomes a real
+    copy; every other link, and anything that is not a plain file, is removed.
+    Call after every unpack, before anything reads the files."""
+    base = os.path.realpath(folder) + os.sep
+    links = []
+    for root, dirs, names in os.walk(folder):
+        for n in dirs + names:
+            p = os.path.join(root, n)
+            if os.path.islink(p):
+                links.append(p)
+            elif not os.path.isdir(p) and not os.path.isfile(p):
+                os.unlink(p)
+                log('  Removed a special file: ' + n)
+    # Decide on all of them before changing any: links can point at links.
+    targets = [(p, os.path.realpath(p)) for p in links]
+    for p, _t in targets:
+        os.unlink(p)
+    for p, target in targets:
+        if target.startswith(base) and os.path.isfile(target) and not os.path.islink(target):
+            shutil.copyfile(target, p)
+        else:
+            log('  Removed a link that is not firmware: ' + os.path.basename(p))
+
+
 def unwrap_in_staging(staging_dir, excluded=lambda n: False, log=print, run=subprocess.run):
     """Unpack the one inner archive in an extracted package, in place, up to
     MAX_DEPTH times. Returns the names unpacked. Never fails a build: an inner
@@ -122,6 +149,7 @@ def unwrap_in_staging(staging_dir, excluded=lambda n: False, log=print, run=subp
             shutil.rmtree(out_dir, ignore_errors=True)
             log('  Inner archive could not be unpacked (password or damage); kept as it is: ' + inner)
             break
+        remove_links(staging_dir, log)
         os.unlink(path)
         log('  Unpacked the archive inside the archive: ' + inner)
         done.append(inner)
