@@ -944,13 +944,25 @@ def mediafire_download(file_id: str, dest_path: str) -> bool:
         return False
 
 
+def gas_call(params: dict, timeout: int):
+    """Ask the bridge with the secret in the request body, so it is in no address, log or proxy record (2026-12-24).
+
+    A bridge from before v6.2 has no doPost and answers with Google's own error page that names it. Only then is the old way used
+    (the secret in the address), so builds go on until the new script is deployed; any other bad answer is never asked again.
+    """
+    resp = requests.post(GAS_BRIDGE_URL, json={**params, "secret": GAS_BRIDGE_SECRET}, timeout=timeout)
+    if "json" not in resp.headers.get("Content-Type", "") and "doPost" in resp.text:
+        print("  The bridge script is older than v6.2: deploy the new gas-bridge-v3.js")
+        resp = requests.get(GAS_BRIDGE_URL, params={**params, "secret": GAS_BRIDGE_SECRET}, timeout=timeout)
+    return resp
+
+
 def gas_try_copy(file_id: str, dest_path: str) -> bool:
     """GAS Approach A: Server-side copy with fresh quota."""
     try:
-        resp = requests.get(GAS_BRIDGE_URL, params={
+        resp = gas_call({
             "action": "copy",
             "fileId": file_id,
-            "secret": GAS_BRIDGE_SECRET,
         }, timeout=120)
         data = resp.json()
 
@@ -967,10 +979,9 @@ def gas_try_copy(file_id: str, dest_path: str) -> bool:
 
         # Cleanup the copy
         try:
-            requests.get(GAS_BRIDGE_URL, params={
+            gas_call({
                 "action": "cleanup",
                 "copyId": copy_id,
-                "secret": GAS_BRIDGE_SECRET,
             }, timeout=30)
         except Exception:
             pass
@@ -998,10 +1009,9 @@ def gas_poll_takeout(job_id: str, budget_s: int = 900) -> dict:
         time.sleep(d)
         spent += d
         try:
-            r = requests.get(GAS_BRIDGE_URL, params={
+            r = gas_call({
                 "action": "takeout_status",
                 "jobId":  job_id,
-                "secret": GAS_BRIDGE_SECRET,
             }, timeout=60)
             data = r.json()
         except Exception as e:
@@ -1025,11 +1035,10 @@ def gas_try_folder_download(file_id: str, dest_path: str) -> bool:
     # test_worker_globals.py pins it.
     global FILE_NAME
     try:
-        resp = requests.get(GAS_BRIDGE_URL, params={
+        resp = gas_call({
             "action":   "folder_download",
             "fileId":   file_id,
             "fileName": FILE_NAME,
-            "secret":   GAS_BRIDGE_SECRET,
         }, timeout=120)
         data = resp.json()
 
@@ -1544,10 +1553,9 @@ def extract_from_google_zip(zip_path: str, dest_path: str) -> bool:
 def cleanup_gas_folder(folder_id: str):
     """Delete a GAS temp folder."""
     try:
-        requests.get(GAS_BRIDGE_URL, params={
+        gas_call({
             "action":   "cleanup_folder",
             "folderId": folder_id,
-            "secret":   GAS_BRIDGE_SECRET,
         }, timeout=30)
     except Exception:
         pass
