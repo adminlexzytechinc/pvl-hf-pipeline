@@ -157,6 +157,12 @@ ok(worked, "short errors while waiting are waited out", log)
 worked, log = run(FIRMWARE, len(FIRMWARE), name="file-20261225T213128Z-1-001.zip")
 ok(worked and w.FILE_NAME == "download.zip", "a name made up from our own request is not used", w.FILE_NAME)
 
+worked, log = run(FIRMWARE, len(FIRMWARE), name="../../evil/Real_X6885-001.zip")
+ok(worked and w.FILE_NAME == "Real_X6885.zip", "a name cannot carry a path", w.FILE_NAME)
+ok(w.safe_name("../../a\\b/Fw.zip") == "a_b_Fw.zip" and w.safe_name("..") == "", "nor can one from any other route",
+   w.safe_name("../../a\\b/Fw.zip"))
+ok(w.safe_name("[site.com]_Fw V1 (2).zip") == "[site.com]_Fw V1 (2).zip", "ordinary names are left exactly as they are")
+
 print("\n== It fails safely ==")
 F, N = FIRMWARE, len(FIRMWARE)
 cases = [

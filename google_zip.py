@@ -178,7 +178,7 @@ def download(file_id, dest, size, on_wait=None, on_progress=None, make_room=None
         if whole:
             os.replace(work, dest)
             # "<real name>-001.zip"; our own "file-<date>..." says nothing.
-            name = str(archive.get("fileName") or "")
+            name = os.path.basename(str(archive.get("fileName") or "").replace("\\", "/"))
             return "" if name.startswith("file-2") else re.sub(r"-\d{3}(\.\w+)$", r"\1", name)
         print("  Google zip: taking the file out of Google's outer zip")
         try:

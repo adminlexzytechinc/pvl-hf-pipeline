@@ -145,6 +145,11 @@ WATERMARK_URL = (
 
 import re as _re
 
+def safe_name(name: str) -> str:
+    """A file name from outside, unable to shape a path: it names the stored file and the folder inside it."""
+    return _re.sub(r"[\\/\x00-\x1f]+", "_", name).lstrip("._ ") if _re.search(r"[\\/\x00-\x1f]|^\.\.", name) else name
+
+
 def is_generic_filename(name: str) -> bool:
     """Check if a filename is a generic placeholder, file ID, or hash."""
     if not name:
@@ -2321,6 +2326,8 @@ def main():
                     original_name = clean_watermarks(urllib.parse.unquote(src_parts[-1]))
             if is_generic_filename(original_name):
                 original_name = f"{FILE_ID}.zip"
+
+        original_name = safe_name(original_name)
 
         raw_size = os.path.getsize(raw_path)
         report_progress("downloading", 80,
