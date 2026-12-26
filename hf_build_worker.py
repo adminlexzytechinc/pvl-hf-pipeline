@@ -1204,7 +1204,8 @@ def signed_url_download(file_id: str, dest_path: str) -> bool:
     The POST needs a body: a bodyless POST to /uc answers 411 Length Required,
     never a 303.
     """
-    global FILE_NAME
+    global FILE_NAME, LAST_HTTP_STATUS
+    LAST_HTTP_STATUS = 0
     try:
         resp = requests.post(
             f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t",
@@ -1248,6 +1249,7 @@ def signed_url_download(file_id: str, dest_path: str) -> bool:
                       f"{probe.status_code} {ctype!r}, {len(head)} bytes")
                 return False
         elif probe.status_code not in (200, 206) or "text/" in ctype:
+            LAST_HTTP_STATUS = probe.status_code      # a 429 here changes the order too (Spark 50S, 2026-12-26)
             print(f"  Signed URL: probe returned {probe.status_code} {ctype!r}")
             return False
 

@@ -26,6 +26,7 @@ def ok(cond, label, detail=""):
         print("  FAIL " + label + ("\n       " + str(detail) if detail else ""))
 
 
+real_signed = w.signed_url_download
 calls = []
 dest = os.path.join(tempfile.mkdtemp(), "raw")
 
@@ -72,6 +73,25 @@ w.download_file("f", dest)
 ok(calls.count("copy") == 2 and calls.count("ranged") == 2 and calls[:4] == ["signed", "copy", "zip", "ranged"]
    and calls[7:10] == ["signed", "copy", "zip"],
    "nothing is skipped: every route still runs, on both passes", calls)
+
+
+
+class Answer:
+    def __init__(self, code, kind, **h):
+        self.status_code, self.headers = code, {"Content-Type": kind, **h}
+
+    def close(self):
+        pass
+
+
+setup(0, copy_works=False)
+w.signed_url_download = real_signed
+post, get = w.requests.post, w.requests.get
+w.requests.post = lambda *a, **k: Answer(303, "", Location="http://signed")
+w.requests.get = lambda *a, **k: Answer(429, "text/html; charset=utf-8")
+w.download_file("f", dest)
+w.requests.post, w.requests.get = post, get
+ok(calls[:3] == ["copy", "zip", "ranged"], "a 429 at the first small check counts too: the zip still runs before slices", calls)
 
 print("\n== Any other answer: the order is unchanged ==")
 for status in (0, 403, 500):
