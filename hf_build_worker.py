@@ -959,13 +959,12 @@ def mediafire_download(file_id: str, dest_path: str) -> bool:
 def gas_call(params: dict, timeout: int):
     """Ask the bridge with the secret in the request body, so it is in no address, log or proxy record (2026-12-24).
 
-    A bridge from before v6.2 has no doPost and answers with Google's own error page that names it. Only then is the old way used
-    (the secret in the address), so builds go on until the new script is deployed; any other bad answer is never asked again.
+    A bridge from before v6.2 has no doPost. It is refused: the old way put the secret in the address (removed 2026-12-26).
     """
     resp = requests.post(GAS_BRIDGE_URL, json={**params, "secret": GAS_BRIDGE_SECRET}, timeout=timeout)
     if "json" not in resp.headers.get("Content-Type", "") and "doPost" in resp.text:
         print("  The bridge script is older than v6.2: deploy the new gas-bridge-v3.js")
-        resp = requests.get(GAS_BRIDGE_URL, params={**params, "secret": GAS_BRIDGE_SECRET}, timeout=timeout)
+        raise RuntimeError("bridge too old")
     return resp
 
 
