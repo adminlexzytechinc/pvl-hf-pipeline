@@ -48,6 +48,7 @@ w.report_progress = lambda *a, **k: None
 w.signed_url_download = fail("signed")
 w.ranged_download = refused_slices
 w.gas_try_copy = fail("copy")
+w.google_zip_download = fail("zip")
 w.gas_try_folder_download = fail("folder")
 w.web_download = fail("web")
 w.api_download = fail("api")

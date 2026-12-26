@@ -166,6 +166,7 @@ def signed_like_live(fid, dest):
 w.signed_url_download = signed_like_live
 reached = []
 w.gas_try_copy = lambda *a: reached.append("GAS copy") or False
+w.google_zip_download = lambda *a: reached.append("Google zip") or False
 w.gas_try_folder_download = lambda *a: reached.append("GAS folder") or False
 w.web_download = lambda *a: reached.append("web") or False
 w.api_download = lambda *a: reached.append("API") or False

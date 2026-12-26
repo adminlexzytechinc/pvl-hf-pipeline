@@ -52,6 +52,7 @@ import zip_passthrough
 import nested_archive
 import disk_plan
 import firmware_facts
+import google_zip
 
 # ─────────────────────────────────────────────
 #  Configuration
@@ -730,6 +731,9 @@ def download_file(file_id: str, dest_path: str) -> bool:
         # is refused as over quota, the same file in slices usually is not.
         ("Ranged download", 5, lambda: ranged_download(file_id, dest_path)),
         ("GAS copy", 5, lambda: gas_try_copy(file_id, dest_path)),
+        # Added 2026-12-25: Google's own zip service, no sign-in. After a 429
+        # it runs before slices (see below).
+        ("Google zip", 8, lambda: google_zip_download(file_id, dest_path)),
         ("GAS folder download", 10, lambda: gas_try_folder_download(file_id, dest_path)),
         ("Web download URL", 15, lambda: web_download(file_id, dest_path)),
         ("API download", 20, lambda: api_download(file_id, dest_path)),
@@ -750,6 +754,10 @@ def download_file(file_id: str, dest_path: str) -> bool:
             # runner time for the same answer (MegaPad 11 run, 2026-09-25).
             if attempt > 1 and name == "Ranged download" and RANGED_REFUSED:
                 print("  Strategy: Ranged download -- skipped, Google refused every slice in pass 1")
+                continue
+            # Its queue can take 40 minutes: asked once per build.
+            if name == "Google zip" and GOOGLE_ZIP_TRIED:
+                print("  Strategy: Google zip -- skipped, already tried")
                 continue
             # Strategy names ("GAS copy", "API download") are internal
             # quota-workaround details. They go to the build log only; the
@@ -780,12 +788,11 @@ def download_file(file_id: str, dest_path: str) -> bool:
             # Pro run of 2026-10-03 got 51%, then waited the full 10 minutes
             # before the GAS copy fetched the file in about a minute. So after
             # a 429 the GAS copy goes next; slices still follow if it fails.
+            # 2026-12-25: then Google's own zip, also before slices.
             if name == "Signed URL" and LAST_HTTP_STATUS == 429:
-                rest = order[i:]
-                gas = [m for m in rest if m[0] == "GAS copy"]
-                if gas and rest[0][0] != "GAS copy":
-                    print("  Google answered 429 (too many requests): trying the GAS copy before slices")
-                    order[i:] = gas + [m for m in rest if m[0] != "GAS copy"]
+                first = ("GAS copy", "Google zip")
+                print("  Google answered 429 (too many requests): trying the GAS copy and Google's zip before slices")
+                order[i:] = sorted(order[i:], key=lambda m: m[0] not in first)
 
     return False
 
@@ -1266,6 +1273,51 @@ def signed_url_download(file_id: str, dest_path: str) -> bool:
         return False
 
 
+# Set once Google's zip service has been asked in this build, with the seconds
+# it used: slices give that time back, so a build stays inside its limit.
+GOOGLE_ZIP_TRIED = False
+GOOGLE_ZIP_SECONDS = 0
+
+
+def google_zip_download(file_id: str, dest_path: str) -> bool:
+    """Google's own zip of the file, asked for without a sign-in (google_zip.py)."""
+    global FILE_NAME, GOOGLE_ZIP_TRIED, GOOGLE_ZIP_SECONDS
+    GOOGLE_ZIP_TRIED = True
+    mb = 1024 * 1024
+    t0 = time.time()
+
+    def on_wait(secs):
+        report_progress("downloading", 8, "Google Drive is preparing the file. "
+                                          f"Large files can take up to 20 minutes ({secs // 60} min so far)")
+
+    def on_progress(done, total):
+        report_progress("downloading", 10 + int(68 * done / max(total, 1)),
+                        f"Downloading ({done // mb} / {total // mb} MB)")
+
+    def make_room(need):
+        no_room = disk_plan.ensure_space(os.path.dirname(dest_path), need + disk_plan.MARGIN, "Google zip")
+        if no_room:
+            raise google_zip.GoogleZipError(no_room)
+
+    try:
+        size = 0
+        try:
+            size = int(get_file_metadata(file_id).get("size") or 0)
+        except Exception as e:
+            print(f"  Google zip: size not read from Drive ({type(e).__name__}); using the zip service's own figure")
+        name = google_zip.download(file_id, dest_path, size, on_wait, on_progress, make_room)
+    except Exception as e:
+        # Only our own errors are known to hold no link.
+        safe = isinstance(e, google_zip.GoogleZipError) or type(e).__name__ == "RangedFetchError"
+        print(f"  Google zip failed: {e if safe else type(e).__name__}")
+        return False
+    finally:
+        GOOGLE_ZIP_SECONDS = time.time() - t0
+    if name and not is_generic_filename(name):
+        FILE_NAME = name
+    return True
+
+
 # How long the ranged route may keep asking before the cascade moves on. The
 # job itself is allowed 350 minutes (build.yml); this leaves room for the
 # repack and the Hugging Face upload of a large file.
@@ -1321,7 +1373,7 @@ def ranged_download(file_id: str, dest_path: str) -> bool:
 
     print(f"  Ranged download: {size // mb} MB in 8 MB slices")
     fetcher = RangedFetcher(url, work_path, size=size, on_progress=on_progress,
-                            deadline=RANGED_DEADLINE_SECONDS,
+                            deadline=RANGED_DEADLINE_SECONDS - GOOGLE_ZIP_SECONDS,
                             stall=RANGED_STALL_SECONDS)
     try:
         got, secs, reqs = fetcher.run()

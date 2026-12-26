@@ -46,6 +46,7 @@ def setup(signed_status, copy_works, ranged_works=False):
     w.signed_url_download = route("signed", signed_status)
     w.ranged_download = route("ranged", 0, ranged_works)
     w.gas_try_copy = route("copy", 200 if copy_works else 0, copy_works)
+    w.google_zip_download = route("zip")
     w.gas_try_folder_download = route("folder")
     w.web_download = route("web")
     w.api_download = route("api")
@@ -63,13 +64,13 @@ ok(w.download_file("f", dest) and calls == ["signed", "copy"],
    "the GAS copy runs straight after, before slices -- and it fetches the file", calls)
 
 setup(429, copy_works=False, ranged_works=True)
-ok(w.download_file("f", dest) and calls == ["signed", "copy", "ranged"],
+ok(w.download_file("f", dest) and calls == ["signed", "copy", "zip", "ranged"],
    "if the GAS copy fails, slices still run next", calls)
 
 setup(429, copy_works=False)
 w.download_file("f", dest)
-ok(calls.count("copy") == 2 and calls.count("ranged") == 2 and calls[:3] == ["signed", "copy", "ranged"]
-   and calls[6:9] == ["signed", "copy", "ranged"],
+ok(calls.count("copy") == 2 and calls.count("ranged") == 2 and calls[:4] == ["signed", "copy", "zip", "ranged"]
+   and calls[7:10] == ["signed", "copy", "zip"],
    "nothing is skipped: every route still runs, on both passes", calls)
 
 print("\n== Any other answer: the order is unchanged ==")
