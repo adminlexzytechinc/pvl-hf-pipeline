@@ -142,7 +142,7 @@ def samsung_bootloader(build_code):
 
 # Stamped on every report. The backfill's "refresh" re-reads files without it;
 # pvl-gold-card.php asks for the same number.
-READER = '2'
+READER = '3'
 
 
 def collect(names, read, payload=None, opener=None, declared=True):
@@ -285,16 +285,23 @@ def collect(names, read, payload=None, opener=None, declared=True):
 # proves nothing. A feature in a sku_ folder belongs to some versions of the
 # phone only: neither Yes nor No.
 #
+# Checked against the makers' pages on the 211 stored files (2026-12-30):
+#   - "No" is only said for NFC, where the lists tell the versions of a phone
+#     apart (BG7 / BG7n, KL5 / KL5n, KH7 / KH7n);
+#   - an NFC service is no proof: Android 16 builds ship those of three suppliers,
+#     also in phones without NFC (KN8);
+#   - manifest_dsds.xml is no proof of two SIMs: it lies beside ss, tsts and qsqs
+#     in every build; the VoLTE feature is in every build too. Neither is read;
+#   - a gyroscope is declared for software ones too (KM5): left out of the sensors.
+#
 # Never from here: the model (the card's own rules decide it), camera sensors,
 # fingerprint suppliers, RAM, battery, charging, screen -- drivers for many
 # phones ship together, and one firmware runs on every memory version.
 
 FEATURE = re.compile(r'/etc/permissions/(sku_[^/\s]+/)?(android\.(?:hardware|software)\.[\w.@-]+?)(?:\.prebuilt)?\.xml')
-NFC_SERVICE = re.compile(r'/vendor/\S*(?:hw/\S*nfc\S*-service|nfc_nci\S*\.so|libnfc-\w+\.conf)', re.I)
-DSDS = re.compile(r'/vendor/\S*dsds', re.I)
-DECLARED = (('nfc', 'nfc'), ('fingerprint', 'fingerprint'), ('volte', 'telephony.ims'), ('gps', 'location.gps'),
+DECLARED = (('nfc', 'nfc'), ('fingerprint', 'fingerprint'), ('gps', 'location.gps'),
             ('bluetooth_le', 'bluetooth_le'), ('usb_otg', 'usb.host'), ('infrared', 'consumerir'))
-SENSORS = (('accelerometer', 'accelerometer'), ('gyroscope', 'gyroscope'), ('compass', 'compass'), ('light', 'light'),
+SENSORS = (('accelerometer', 'accelerometer'), ('compass', 'compass'), ('light', 'light'),
            ('proximity', 'proximity'), ('barometer', 'barometer'), ('stepcounter', 'step counter'),
            ('heartrate', 'heart rate'), ('ambient_temperature', 'temperature'))
 IDENTITY = re.compile(r'buildPrefix=\s*([^/\s]+)/([^/\s]+)/([^:\s]+):(\d{1,2})')
@@ -304,7 +311,6 @@ SAMSUNG_CSC = re.compile(r'^(?:HOME_)?CSC_([A-Z0-9]{3})_', re.I)
 def device_facts(names, read, leaves):
     out = {}
     have, some, src = set(), set(), []
-    nfc_service = dsds = False
     for n in sorted(names):
         leaf = _leaf(n).lower()
         if not (leaf.startswith('installed-files') and leaf.endswith('.txt')) and not leaf.endswith('.map'):
@@ -316,10 +322,7 @@ def device_facts(names, read, leaves):
         found = FEATURE.findall(text)
         for sku, feature in found:
             (some if sku else have).add(feature)
-        nfc = bool(NFC_SERVICE.search(text))
-        nfc_service |= nfc
-        dsds |= bool(DSDS.search(text))
-        if found or nfc:
+        if found:
             src.append(_leaf(n))
 
     def has(where, key):
@@ -327,24 +330,18 @@ def device_facts(names, read, leaves):
 
     full = has(have, 'sensor')
     where = ', '.join(src)[:80]
-    if have or nfc_service:
+    if have:
         out['features_complete'] = 'yes' if full else 'no'
         for key, feature in DECLARED:
             if has(have, feature):
                 out[key] = 'Yes'
-            elif has(some, feature):
-                continue
-            elif key == 'nfc' and nfc_service:
-                out[key] = 'Yes'
-            elif full:
+            elif key == 'nfc' and full and not has(some, feature):
                 out[key] = 'No'
             if key in out:
                 out[key + '_source'] = where
         if full and not has(some, 'sensor'):
             out['sensors'] = ', '.join(label for key, label in SENSORS if has(have, 'sensor.' + key))
             out['sensors_source'] = where
-    if dsds:
-        out['dual_sim'], out['dual_sim_source'] = 'Yes', 'vendor dsds setting'
 
     # Region: the build's own identity line, else Samsung's CSC part name
     if 'tool_custom.ini' in leaves:

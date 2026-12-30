@@ -40,7 +40,7 @@ from remote_zip import RemoteZip, RemoteZipError   # noqa: E402
 
 FIELDS = ("android", "security_patch", "chipset", "model", "storage", "bootloader",
           "os_version", "build", "works_on", "identifier",
-          "nfc", "fingerprint", "dual_sim", "region")
+          "nfc", "fingerprint", "infrared", "region")
 READERS = 4
 
 
