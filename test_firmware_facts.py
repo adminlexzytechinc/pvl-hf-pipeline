@@ -99,6 +99,36 @@ if f is not None:
        'Samsung XCover7: Android 16, SM-G556B, bootloader 18 (I)', f)
     ok('security_patch' not in f, '  no patch claimed: it is inside a 9 GB AP tar, not read', f)
 
+print("\n== What the phone declares (NFC, sensors, dual SIM, region) ==")
+def listing(*paths):
+    return "\n".join("   123  %s" % p for p in paths).encode()
+P = '/vendor/etc/permissions/android.hardware.'
+full = [P + 'sensor.light.xml', P + 'sensor.proximity.prebuilt.xml', P + 'usb.host.xml', P + 'fingerprint.xml']
+got = run({'fw/installed-files-vendor.txt': listing(*full)})
+ok(got.get('nfc') == 'No' and got.get('usb_otg') == 'Yes' and got.get('fingerprint') == 'Yes' and got.get('sensors') == 'light, proximity',
+   'a full list: Yes and No, and the sensors by name', got)
+got = run({'vendor.map': listing(P + 'usb.host.prebuilt.xml')})
+ok(got.get('usb_otg') == 'Yes' and 'nfc' not in got and 'sensors' not in got and 'No' not in got.values(), 'a partial list: never a No', got)
+got = run({'vendor.map': listing(*full, '/vendor/etc/permissions/sku_nfc/android.hardware.nfc.xml', '/vendor/etc/libnfc-nci.conf')})
+ok('nfc' not in got, 'NFC only in some versions of the phone: neither Yes nor No', got)
+got = run({'vendor.map': listing('/vendor/bin/hw/vendor.nxp.nfc@1.1-service', '/vendor/etc/vintf/manifest_dsds.xml')})
+ok(got.get('nfc') == 'Yes' and got.get('dual_sim') == 'Yes', 'an NFC service and the two-SIM setting', got)
+got = run({'vendor.map': listing('/vendor/lib64/android.hardware.nfc@1.0.so', '/vendor/lib/libcamera_ov13b_mipiraw.so')})
+ok('nfc' not in got and not any('camera' in k for k in got), 'a shared library or a camera driver proves nothing', got)
+got = run({'tool_custom.ini': b'buildPrefix=TECNO/BG7-IN/TECNO-BG7:13/x'})
+ok(got.get('region') == 'IN' and 'model' not in got, 'region from the identity line; the model is left to the card\'s own rules', got)
+ok('region' not in run({'tool_custom.ini': b'buildPrefix=TECNO/BG7/TECNO-BG7:13/x'}), 'no region in the line: none')
+ok(ff.collect(['vendor.map'], lambda n, l: 1 / 0, {}, declared=False) == {}, 'a packed .7z/.rar: the lists are not read twice')
+got = run({'vendor.map': listing(*full)})
+ok(all(len(str(v)) <= 80 for v in got.values()), 'every value fits what the site stores (80 letters)')
+
+for name, want in (('Tecno_Spark_9_Pro_KH7N_MT6768_V1110_221205.zip', {'nfc': 'Yes', 'dual_sim': 'Yes', 'sensors': 'accelerometer, light, proximity, step counter'}),
+                   ('Tecno_Spark_8C_KG5J_MT6761_V652_230323_by_TecnoFirmware.Com.zip', {'nfc': 'No', 'fingerprint': 'Yes', 'model': 'KG5j'}),
+                   ('Tecno-Spark-50-Pro-KO5-16.2.0.130SP05(OP003PF001AZ).zip', {'nfc': 'Yes', 'region': 'OP', 'sensors': None})):
+    f = real(name)
+    if f is not None:
+        ok(all(f.get(k) == v for k, v in want.items()), name[:22] + ': ' + ', '.join('%s %s' % x for x in want.items()), f)
+
 print("\n== The build sends them ==")
 ok(hasattr(w, 'archive_facts'), 'the worker has archive_facts()')
 

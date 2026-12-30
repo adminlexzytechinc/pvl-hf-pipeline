@@ -2130,7 +2130,8 @@ def archive_facts(raw_path: str, entries: list, payload: dict) -> dict:
                 proc.wait(timeout=30)
             return data
     try:
-        facts = firmware_facts.collect(names, read, payload or {}, opener)
+        # What the phone declares: from a packed 7z/rar only after unpacking (disk_facts)
+        facts = firmware_facts.collect(names, read, payload or {}, opener, declared=opener is not None)
     except Exception as e:
         print(f"  Card details not read ({e})")
         return {}

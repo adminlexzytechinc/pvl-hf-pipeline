@@ -140,13 +140,16 @@ def samsung_bootloader(build_code):
     return c if c.isdigit() else str(ord(c) - ord('A') + 10)
 
 
-def collect(names, read, payload=None, opener=None):
+def collect(names, read, payload=None, opener=None, declared=True):
     """
     names    every member path in the archive
     read     read(name, limit) -> bytes or None
     payload  payload_reader.read_payload() output, when the caller has it
     opener   optional opener(name) -> seekable file, for build.prop inside
              super.img (Android 10); without it that step is skipped
+    declared False: leave out what the phone declares (device_facts), which reads
+             several more files; for a .7z/.rar still packed, where each read
+             unpacks from the start again
 
     Returns the card's facts, each with a matching '<field>_source'.
     """
@@ -260,4 +263,97 @@ def collect(names, read, payload=None, opener=None):
                 facts['storage_source'] = _leaf(full)
             break
 
+    if declared:
+        for k, v in device_facts(names, read, leaves).items():
+            facts.setdefault(k, v)
     return facts
+
+
+# --- what the phone itself declares (2026-10-15; in this version since 2026-12-30) ---
+#
+# The file lists in a firmware (installed-files-*.txt, *.map) name every file of
+# its partitions, among them /etc/permissions/<feature>.xml: the phone's own list
+# of hardware features, the one the Play Store reads. Small text files.
+#
+# "No" is only said when the list is a full one (it names sensor features).
+# Newer Infinix and Tecno builds list only some, so there a missing feature
+# proves nothing. A feature in a sku_ folder belongs to some versions of the
+# phone only: neither Yes nor No.
+#
+# Never from here: the model (the card's own rules decide it), camera sensors,
+# fingerprint suppliers, RAM, battery, charging, screen -- drivers for many
+# phones ship together, and one firmware runs on every memory version.
+
+FEATURE = re.compile(r'/etc/permissions/(sku_[^/\s]+/)?(android\.(?:hardware|software)\.[\w.@-]+?)(?:\.prebuilt)?\.xml')
+NFC_SERVICE = re.compile(r'/vendor/\S*(?:hw/\S*nfc\S*-service|nfc_nci\S*\.so|libnfc-\w+\.conf)', re.I)
+DSDS = re.compile(r'/vendor/\S*dsds', re.I)
+DECLARED = (('nfc', 'nfc'), ('fingerprint', 'fingerprint'), ('volte', 'telephony.ims'), ('gps', 'location.gps'),
+            ('bluetooth_le', 'bluetooth_le'), ('usb_otg', 'usb.host'), ('infrared', 'consumerir'))
+SENSORS = (('accelerometer', 'accelerometer'), ('gyroscope', 'gyroscope'), ('compass', 'compass'), ('light', 'light'),
+           ('proximity', 'proximity'), ('barometer', 'barometer'), ('stepcounter', 'step counter'),
+           ('heartrate', 'heart rate'), ('ambient_temperature', 'temperature'))
+IDENTITY = re.compile(r'buildPrefix=\s*([^/\s]+)/([^/\s]+)/([^:\s]+):(\d{1,2})')
+SAMSUNG_CSC = re.compile(r'^(?:HOME_)?CSC_([A-Z0-9]{3})_', re.I)
+
+
+def device_facts(names, read, leaves):
+    out = {}
+    have, some, src = set(), set(), []
+    nfc_service = dsds = False
+    for n in sorted(names):
+        leaf = _leaf(n).lower()
+        if not (leaf.startswith('installed-files') and leaf.endswith('.txt')) and not leaf.endswith('.map'):
+            continue
+        try:
+            text = (read(n, 4000000) or b'').decode('latin-1')
+        except Exception:
+            continue
+        found = FEATURE.findall(text)
+        for sku, feature in found:
+            (some if sku else have).add(feature)
+        nfc = bool(NFC_SERVICE.search(text))
+        nfc_service |= nfc
+        dsds |= bool(DSDS.search(text))
+        if found or nfc:
+            src.append(_leaf(n))
+
+    def has(where, key):
+        return any(f == 'android.hardware.' + key or f.startswith('android.hardware.' + key + '.') for f in where)
+
+    full = has(have, 'sensor')
+    where = ', '.join(src)[:80]
+    if have or nfc_service:
+        out['features_complete'] = 'yes' if full else 'no'
+        for key, feature in DECLARED:
+            if has(have, feature):
+                out[key] = 'Yes'
+            elif has(some, feature):
+                continue
+            elif key == 'nfc' and nfc_service:
+                out[key] = 'Yes'
+            elif full:
+                out[key] = 'No'
+            if key in out:
+                out[key + '_source'] = where
+        if full and not has(some, 'sensor'):
+            out['sensors'] = ', '.join(label for key, label in SENSORS if has(have, 'sensor.' + key))
+            out['sensors_source'] = where
+    if dsds:
+        out['dual_sim'], out['dual_sim_source'] = 'Yes', 'vendor dsds setting'
+
+    # Region: the build's own identity line, else Samsung's CSC part name
+    if 'tool_custom.ini' in leaves:
+        try:
+            m = IDENTITY.search((read(leaves['tool_custom.ini'], 65536) or b'').decode('latin-1'))
+        except Exception:
+            m = None
+        r = re.match(r'^[A-Za-z0-9]+-([A-Z]{2,5})$', m.group(2)) if m else None
+        if r:
+            out['region'], out['region_source'] = r.group(1), 'tool_custom.ini'
+    if 'region' not in out:
+        for n in names:
+            m = SAMSUNG_CSC.match(_leaf(n))
+            if m:
+                out['region'], out['region_source'] = m.group(1).upper(), 'Samsung CSC file name'
+                break
+    return out
