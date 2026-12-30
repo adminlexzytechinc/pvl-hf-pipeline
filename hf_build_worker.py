@@ -43,6 +43,7 @@ from mega_url import is_mega_url
 from mega_download import mega_download
 import mega_download as mega_module
 import afh_download as afh_module
+import apple_ipsw
 from source_labels import source_label
 import dedup_client
 import name_composer
@@ -2223,6 +2224,41 @@ def upload_to_hf(file_path: str, hf_filename: str) -> str:
 #  Main Pipeline
 # ─────────────────────────────────────────────
 
+def store_apple_file():
+    """An Apple .ipsw: fetched from Apple, checked, and stored as it is (see apple_ipsw.py)."""
+    name = apple_ipsw.file_name(SOURCE_URL)
+    if not name or apple_ipsw.file_id(SOURCE_URL) != FILE_ID:
+        report_error("This is not a firmware file on Apple's own servers.")
+        sys.exit(1)
+    work_dir = tempfile.mkdtemp(prefix="pvl_build_")
+    path = os.path.join(work_dir, name)
+    try:
+        report_progress("metadata", 2, "Fetching file info...", force=True)
+        info = apple_ipsw.describe(SOURCE_URL)
+        print(f"  File: {name} ({info['size'] // (1024*1024)} MB, Apple)")
+        no_room = disk_plan.ensure_space(work_dir, info["size"] + disk_plan.MARGIN, "download")
+        if no_room:
+            raise RuntimeError(no_room)
+
+        def on_progress(done, total):
+            report_progress("downloading", 5 + int(done / total * 75),
+                            f"Downloaded {done // (1024*1024)} / {total // (1024*1024)} MB")
+
+        apple_ipsw.download(SOURCE_URL, path, info["size"], on_progress)
+        report_progress("processing", 82, "Checking the file...", force=True)
+        sha = apple_ipsw.verify(path, info["size"], info["sha256"])
+        print(f"  SHA-256: {sha} ({'same as Apple gives' if info['sha256'] else 'Apple gives none for this file'})")
+        hf_url = upload_to_hf(path, f"{FILE_ID}/{name}")
+        # One copy for everybody, never branded. No name to match on: two versions would look alike.
+        report_complete(hf_url, info["size"], hf_url, info["size"], key_name="")
+    except Exception as e:
+        traceback.print_exc()
+        report_error(f"Build failed: {e}")
+        sys.exit(1)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def main():
     print("=" * 60)
     print(f"PVL Build Worker")
@@ -2242,6 +2278,10 @@ def main():
     verdict = {}
 
     start_heartbeat()
+
+    if apple_ipsw.is_apple(SOURCE_TYPE, FILE_ID):
+        store_apple_file()
+        return
 
     work_dir = tempfile.mkdtemp(prefix="pvl_build_")
     raw_path = os.path.join(work_dir, "raw_download")

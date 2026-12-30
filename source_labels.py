@@ -25,6 +25,7 @@ SOURCE_LABELS = {
     "mediafire": "MediaFire",
     "mega":      "MEGA",
     "afh":       "AndroidFileHost",
+    "apple":     "Apple's server",
 }
 
 DEFAULT_LABEL = "the source"
@@ -53,6 +54,8 @@ def source_label(source_type: str = "", file_id: str = "", source_url: str = "")
         return SOURCE_LABELS["mega"]
     if fid.startswith("afh_"):
         return SOURCE_LABELS["afh"]
+    if fid.startswith("apl_"):
+        return SOURCE_LABELS["apple"]
 
     url = (source_url or "").lower()
     if "mediafire.com" in url:
