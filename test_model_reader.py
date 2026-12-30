@@ -161,6 +161,94 @@ f = firmware_facts.collect(["x/ums9230.pac", "x/build.prop"], lambda n, lim: bp[
 ok(f.get("model") == "RMX3933" and f.get("android") == "14" and f.get("security_patch") == "2024-11-05",
    "a loose build.prop beside the .pac (realme): RMX3933, Android 14, patch 2024-11-05", f)
 
+print("\n== A .pac compressed inside the zip (Tecno Pop 9, Pop 20) ==")
+import os as _os, random as _rnd, tempfile as _tmp, zipfile as _zip  # noqa: E402,E401
+import remote_zip as rzip  # noqa: E402
+
+
+def label(*props):
+    b = b"AVB0" + bytes(60) + b"".join(("com.android.build.%s.%s" % p[:2]).encode() + b"\0" + p[2].encode() + b"\0" for p in props)
+    return b + bytes(4096 - len(b))
+
+
+def big_pac(files):
+    """R2.0.1 layout, the files in the order given."""
+    import struct as st
+    at, tab, data = 2124 + 2580 * len(files), bytearray(), bytearray()
+    for fid, name, body in files:
+        e = bytearray(2580)
+        e[4:516], e[516:1028] = fid.encode("utf-16-le").ljust(512, b"\0"), name.encode("utf-16-le").ljust(512, b"\0")
+        e[1532:1556] = st.pack("<6I", 0, 0, len(body), 1, 1, at + len(data))
+        tab += e
+        data += body
+    return bytes("BP_R2.0.1".encode("utf-16-le").ljust(2124, b"\0") + tab + data)
+
+
+_rnd.seed(5)
+words = [_rnd.randbytes(_rnd.randint(3, 60)) for _ in range(4000)]
+text = lambda mb: b"".join(_rnd.choices(words, k=mb * 33000))[:mb << 20]
+FP = "TECNO/KL4-OP-S2/TECNO-KL4:%s/x:user/release-keys"
+base = ("VBMETA", "vbmeta-sign.img", label(("system", "os_version", "13"), ("system", "security_patch", "2023-03-05")))
+odm = ("VBMETA_ODM", "vbmeta_odm.img", label(("odm", "os_version", "13"), ("odm", "fingerprint", FP % 13)))
+own = ("VBMETA_SYSTEM", "vbmeta_system.img", label(("system", "os_version", "14"), ("system", "security_patch", "2024-08-05"), ("system", "fingerprint", FP % 14)))
+prod = ("VBMETA_PRODUCT", "vbmeta_product.img", label(("product", "os_version", "14"), ("product", "security_patch", "2024-08-05")))
+# Behind the big part: random bytes (zip stores those uncompressed) and normal ones
+PAC = big_pac([base, odm, ("Super", "super.img", text(12) + _rnd.randbytes(3 << 20) + text(5)), own, ("X", "x.img", _rnd.randbytes(3 << 20) + text(6)), prod])
+
+
+class Local(rzip.RemoteZip):
+    def __init__(self, path):
+        self.f, self.size, self.got, self._entries = open(path, "rb"), _os.path.getsize(path), 0, None
+
+    def _get(self, a, b):
+        self.f.seek(a)
+        d = self.f.read(b - a + 1)
+        self.got += len(d)
+        return d
+
+
+def zipped(level):
+    p = _os.path.join(_tmp.mkdtemp(), "t.zip")
+    with _zip.ZipFile(p, "w", _zip.ZIP_DEFLATED, compresslevel=level) as z:
+        z.writestr("KL4.pac", PAC)
+    return p
+
+
+def small(cls, **k):
+    return type("Small", (cls,), k)
+
+
+real = rzip._DeflatedEnds
+for level in (1, 6, 9):
+    p = zipped(level)
+    rzip._DeflatedEnds = small(real, FRONT=2 << 20, TAIL=(1 << 20, 15 << 20), STEP=1 << 18)
+    z = Local(p)
+    f = firmware_facts.collect(["KL4.pac"], lambda n, lim: b"", {}, opener=z.open_ends)
+    ok((f.get("model"), f.get("android"), f.get("security_patch")) == ("KL4", "14", "2024-08-05") and z.got < z.size * 0.85,
+       "level %d: front and end read, the middle left alone" % level, (f, z.got, z.size))
+    x = z.open_ends("KL4.pac")
+    same = True
+    for at in (0, 5000, 1 << 20, len(PAC) - 4096, len(PAC) - (5 << 20), len(PAC) - (9 << 20)):
+        x.seek(at)
+        same &= x.read(4096) == PAC[at:at + 4096]
+    ok(same, "level %d: every byte read is the file's own" % level)
+rzip._DeflatedEnds = small(real, FRONT=2 << 20, TAIL=(1 << 20,), STEP=1 << 18, BEHIND=1 << 10)
+f = firmware_facts.collect(["KL4.pac"], lambda n, lim: b"", {}, opener=Local(p).open_ends)
+ok(f.get("model") == "KL4" and "android" not in f and "security_patch" not in f, "the end not reached: the model only, never the old base's Android 13", f)
+
+
+def broken(self, want):
+    raise rzip.RemoteZipError("no")
+
+
+rzip._DeflatedEnds = small(real, FRONT=2 << 20, _load_tail=broken)
+f = firmware_facts.collect(["KL4.pac"], lambda n, lim: b"", {}, opener=Local(p).open_ends)
+ok(f.get("model") == "KL4" and "android" not in f, "a part the server refuses costs only that part", f)
+rzip._DeflatedEnds = real
+import hf_build_worker as _w  # noqa: E402
+f = _w.archive_facts(p, [{"name": "KL4.pac", "size": len(PAC)}], {})
+ok((f.get("model"), f.get("android"), f.get("security_patch")) == ("KL4", "14", "2024-08-05"), "a new build reads the same from its own copy", f)
+
 print("\n== Your two Spark 9 Pro archives ==")
 D = "C:/Users/lexzy/Downloads/Compressed"
 for fn, want in (("[Hovatek]_Tecno_Spark_9_Pro_(KH7S-H6919F-S-MXTC-221012V288).zip", "KH7S"),

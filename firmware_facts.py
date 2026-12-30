@@ -166,6 +166,7 @@ def collect(names, read, payload=None, opener=None):
 
     # --- Android and patch: vbmeta first --------------------------------
     props = {}
+    complete = True
     for leaf in sorted(leaves):
         if leaf.startswith('vbmeta') and leaf.endswith('.img'):
             try:
@@ -178,7 +179,8 @@ def collect(names, read, payload=None, opener=None):
         if pac:
             try:
                 f = opener(pac)
-                for blob in (model_reader.pac_vbmeta_blobs(f) if f else []):
+                blobs, complete = model_reader.pac_labels(f) if f else ([], True)
+                for blob in blobs:
                     props.update({k: v for k, v in avb_properties(blob).items() if k not in props})
             except Exception:
                 pass
@@ -192,6 +194,8 @@ def collect(names, read, payload=None, opener=None):
         if model:
             facts['model'], facts['model_source'] = model, m_src
 
+    if not complete:
+        props = {}          # the model above is right in every label, these two are not
     android, a_src = _android_from_props(props)
     patch, p_src = _patch_from_props(props)
 

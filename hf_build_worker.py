@@ -2105,7 +2105,9 @@ def archive_facts(raw_path: str, entries: list, payload: dict) -> dict:
         def opener(name):
             # build.prop inside super.img, read in place. Only for a STORED
             # member: seeking back in a compressed one re-inflates gigabytes.
-            if zf.getinfo(name).compress_type != zipfile.ZIP_STORED:
+            # A .pac is read once from front to back, which costs about half
+            # a minute (2026-12-30: it was skipped, and the card stayed empty).
+            if zf.getinfo(name).compress_type != zipfile.ZIP_STORED and not name.lower().endswith(".pac"):
                 return None
             return zf.open(name)
     else:

@@ -230,6 +230,15 @@ class RemoteZip:
             return None
         return _StoredMember(self, e["name"], e["size"]) if e["method"] == 0 else None
 
+    def open_ends(self, name):
+        """The first and last part of a DEFLATED member as a seekable file, or
+        None (2026-12-30). See _DeflatedEnds."""
+        try:
+            e = self._find(name)
+            return _DeflatedEnds(self, self._data_offset(e), e["csize"], e["size"]) if e["method"] == 8 else None
+        except RemoteZipError:
+            return None
+
     def peek(self, name, offset, length):
         """Read `length` bytes from `offset` INSIDE a member.
 
@@ -279,3 +288,122 @@ class _StoredMember:
         data = self.buf[off - self.buf_off:off - self.buf_off + n]
         self.pos += len(data)
         return data
+
+
+def _paddings():
+    """For each bit 0-7: deflate blocks that end exactly there, as (bits, length)."""
+    empty = (0b010, 10)                                          # an empty block
+    one = (0b010 | int(format(0b110010000, "09b")[::-1], 2) << 3, 19)     # a block of one byte
+    out = []
+    for bit in range(8):
+        value = length = 0
+        for v, n in [one] * (bit % 2) + [empty] * 8:
+            if length % 8 == bit and length % 2 == bit % 2:
+                break
+            value, length = value | v << length, length + n
+        out.append((value, length))
+    return out
+
+
+class _DeflatedEnds:
+    """
+    Reads near the start and near the end of a deflated member, and returns b""
+    in between. A Unisoc .pac keeps its labels before and behind a super.img of
+    gigabytes; this fetches 1-4% of the file.
+
+    The end: deflate can only be unpacked from its start, but the data comes in
+    blocks. The start of a block is found by trying (a wrong one fails within a few
+    bytes), unpacking runs from there to the end of the member, and positions are
+    counted back from the known size. What a block copies from before that point is
+    unknown (zeros), so the first part of the result is not used.
+    """
+    FRONT = 300 << 20               # unpacked
+    TAIL = (32 << 20, 96 << 20, 224 << 20)       # compressed, tried in turn
+    BEHIND = 700 << 20              # unpacked: farther from the end is not tried
+    STEP = 8 << 20
+    UNSURE = 1 << 20
+    WINDOW = bytes(32768)
+    PAD = _paddings()
+
+    def __init__(self, rz, start, csize, size):
+        self.rz, self.start, self.csize, self.size = rz, start, csize, size
+        self.pos = 0
+        self.front, self.fed, self.inflate = bytearray(), 0, zlib.decompressobj(-15)
+        self.raw, self.tail, self.tail_at, self.tries = b"", b"", size, list(self.TAIL)
+
+    def seek(self, pos, whence=0):
+        self.pos = pos if whence == 0 else (self.pos + pos if whence == 1 else self.size + pos)
+        return self.pos
+
+    def tell(self):
+        return self.pos
+
+    def read(self, n=-1):
+        a = self.pos
+        b = self.size if n is None or n < 0 else min(self.size, a + n)
+        data = b""
+        if a < b <= self.FRONT:
+            while len(self.front) < b and self.fed < self.csize:
+                chunk = self._fetch(self.fed, min(self.csize, self.fed + self.STEP))
+                self.fed += len(chunk)
+                self.front += self.inflate.decompress(chunk)
+            data = bytes(self.front[a:b])
+        elif a < b and self.size - a <= self.BEHIND:
+            while a < self.tail_at and self.tries:
+                self._load_tail(min(self.tries.pop(0), self.csize))
+            if a >= self.tail_at:
+                data = self.tail[a - self.tail_at:b - self.tail_at]
+        self.pos = a + len(data)
+        return data
+
+    def _fetch(self, a, b):
+        chunk = self.rz._get(self.start + a, self.start + b - 1)
+        if len(chunk) != b - a:
+            raise RemoteZipError("the server sent %d bytes instead of %d" % (len(chunk), b - a))
+        return chunk
+
+    def _load_tail(self, want):
+        first, have = self.csize - want, self.csize - len(self.raw)
+        if first >= have:
+            return
+        self.raw = b"".join(self._fetch(p, min(have, p + self.STEP)) for p in range(first, have, self.STEP)) + self.raw
+        for at, bit in self._starts():
+            try:
+                self._unpack(at, bit, 400)
+                if len(self._unpack(at, bit, 1 << 20)) < 1 << 18:
+                    continue
+                data = self._unpack(at, bit, None)
+            except zlib.error:
+                continue
+            if data is not None and len(data) > self.UNSURE:
+                self.tail = data[self.UNSURE:]
+                self.tail_at = self.size - len(self.tail)
+                return
+
+    def _starts(self):
+        """Places where a block can start, as (byte, bit). Bit None: the length
+        of a stored block, which always begins a byte."""
+        raw = self.raw
+        for at in range(min(2 << 20, len(raw) - 3)):
+            if raw[at] ^ raw[at + 2] == 255 and raw[at + 1] ^ raw[at + 3] == 255 and raw[at + 1] > 3:
+                yield at, None
+            word = raw[at] | raw[at + 1] << 8 | raw[at + 2] << 16
+            for bit in range(8):
+                head = word >> bit
+                # Not the last block, own code tables, table sizes that exist
+                if head & 7 == 4 and head >> 3 & 31 < 30 and head >> 8 & 31 < 30:
+                    yield at, bit
+
+    def _unpack(self, at, bit, length):
+        """From one bit on. The bytes keep their places (a stored block needs
+        that), so empty blocks fill the bits before it. length None: to the end,
+        None when that is not the member's end."""
+        value, n = self.PAD[bit or 0]
+        lead = bytearray(value.to_bytes(n // 8 + 1, "little"))
+        if bit is None:
+            lead.append(self.raw[at])           # a stored block's own header is the zero before it
+        else:
+            lead[-1] |= self.raw[at] & (0xFF << bit)
+        d = zlib.decompressobj(-15, zdict=self.WINDOW)
+        out = d.decompress(bytes(lead) + self.raw[at + 1:at + 1 + length if length else None])
+        return out if length or d.eof else None

@@ -392,11 +392,24 @@ def _wstr(b):
 def pac_vbmeta_blobs(f, max_entries=400):
     """The vbmeta images inside a .pac (f: seekable file). [] when it is not
     a .pac this reader understands -- never a guess."""
+    return pac_labels(f, max_entries)[0]
+
+
+def pac_labels(f, max_entries=400):
+    """
+    (vbmeta images, complete). complete is False when a label of the phone's own
+    software (system, product) is listed but could not be read: what
+    is left can be the chip maker's older base (Tecno KL4: 13 there, the phone
+    runs 14), so Android and patch must not be taken from it (2026-12-30).
+
+    Read in the order they lie in the file, so a compressed .pac is passed once.
+    """
     f.seek(0)
     head = f.read(PAC_FIRST + PAC_ENTRY * max_entries)
-    if not _wstr(head[:48]).startswith('BP_R'):
-        return []
-    blobs = []
+    layout = _wstr(head[:48])
+    if not layout.startswith('BP_R'):
+        return [], True
+    found = []
     for i in range(PAC_FIRST, len(head) - PAC_ENTRY + 1, PAC_ENTRY):
         e = head[i:i + PAC_ENTRY]
         fid = _wstr(e[4:516])
@@ -406,16 +419,29 @@ def pac_vbmeta_blobs(f, max_entries=400):
         if 'vbmeta' not in name:
             continue
         vals = struct.unpack('<8I', e[1540:1572])
+        # R2 keeps the upper half of size and offset just before: everything behind
+        # a super.img of more than 4 GB needs it.
+        more_size, more_off = struct.unpack('<2I', e[1532:1540]) if layout.startswith('BP_R2') else (0, 0)
         # Size and offset sit at slightly different places in R1 and R2;
         # each candidate is accepted only when it lands on an AVB image.
-        for size, off in ((vals[0], vals[3]), (vals[0], vals[4]), (vals[1], vals[4])):
-            if 256 <= size <= (1 << 20) and off:
+        spots = [(more_size << 32 | vals[0], more_off << 32 | vals[3]), (vals[0], vals[4]), (vals[1], vals[4])]
+        found.append((fid.lower(), [(size, off) for size, off in spots if 256 <= size <= (1 << 20) and off]))
+    blobs, complete = [], True
+    for fid, spots in sorted(found, key=lambda x: x[1][0][1] if x[1] else 0):
+        for size, off in spots:
+            try:
                 f.seek(off)
                 blob = f.read(min(size, 65536))
-                if blob[:4] == b'AVB0':
-                    blobs.append(blob)
-                    break
-    return blobs
+            except Exception:
+                blob = b''          # one part not fetched: the others still count
+            if blob[:4] == b'AVB0':
+                blobs.append((re.sub(r'_[ab]$', '', fid) == 'vbmeta', blob))
+                break
+        else:
+            if re.fullmatch(r'vbmeta_(system|product)(_[ab])?', fid):
+                complete = False
+    # The main image last: it repeats the base's values for "system"
+    return [b for _, b in sorted(blobs, key=lambda x: x[0])], complete
 
 
 def pac_member(leaves):
