@@ -30,11 +30,13 @@ import sys
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apple_ipsw                              # noqa: E402
 import firmware_facts                          # noqa: E402
 import payload_reader                          # noqa: E402
 from remote_zip import RemoteZip, RemoteZipError   # noqa: E402
 
-FIELDS = ("android", "security_patch", "chipset", "model", "storage", "bootloader")
+FIELDS = ("android", "security_patch", "chipset", "model", "storage", "bootloader",
+          "os_version", "build", "works_on", "identifier")
 
 
 def ajax(site):
@@ -60,6 +62,8 @@ def token_for(slug, accounts, fallback):
 def read_facts(url, token):
     rz = RemoteZip(url, auth=("Bearer " + token) if token else None)
     entries = rz.entries()
+    if url.lower().endswith(".ipsw"):
+        return apple_ipsw.facts(rz.read)
     names = [e["name"] for e in entries if not e["name"].endswith("/")]
     payload = payload_reader.read_payload([{"name": e["name"], "size": e["size"]} for e in entries])
     return firmware_facts.collect(names, lambda n, lim: rz.read(n, limit=lim), payload,

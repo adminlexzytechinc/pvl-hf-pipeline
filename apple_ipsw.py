@@ -10,6 +10,7 @@ The id is "apl_" + sha1 of the lower-case file name (pvl_extract_apple_id() on t
 
 import hashlib
 import os
+import plistlib
 import re
 import time
 import urllib.parse
@@ -86,6 +87,45 @@ def download(url: str, dest: str, size: int, progress=None, session=requests) ->
             raise RuntimeError("The download from Apple's server kept breaking off")
         if now != size:
             time.sleep(WAIT)
+
+
+def facts(read, session=requests) -> dict:
+    """
+    The Gold card's details, {} when the file does not say. read(name) gives a member's bytes.
+    Version, build and models are written inside the file; the names of the phone and chip come from AppleDB,
+    the list the site's Apple pages use, and are left out when it does not answer.
+    """
+    try:
+        m = plistlib.loads(read("BuildManifest.plist"))
+        version, build = str(m["ProductVersion"]), str(m["ProductBuildVersion"])
+        ids = [i for i in m.get("SupportedProductTypes", []) if re.fullmatch(r"[A-Za-z]+\d+,\d+", str(i))]
+    except Exception as e:
+        print(f"  Apple file details not read: {str(e)[:120]}")
+        return {}
+    kind = re.sub(r"\d.*", "", ids[0]) if ids else ""
+    system = {"iPhone": "iOS", "iPod": "iOS", "AppleTV": "tvOS",
+              "iPad": "iPadOS" if int(re.match(r"\d*", version).group() or 0) >= 13 else "iOS"}.get(kind, "")
+    names, chips = [], []
+    for i in ids[:12]:
+        try:
+            r = session.get(f"https://api.appledb.dev/device/{i}.json", timeout=15)
+            d = r.json() if r.status_code == 200 else {}
+            name = re.sub(r" \((?:GSM|CDMA|Global|China)[^)]*\)$| \(?Wi-Fi.*$", "", str(d.get("name") or ""))
+            chip = d.get("soc") or ""
+            chip = str(chip[0] if isinstance(chip, list) else chip)
+        except Exception:
+            continue
+        if name and name not in names:
+            names.append(name)
+        if chip and chip not in chips:
+            chips.append(chip)
+
+    def few(values):
+        return ", ".join(values[:2]) + (f" + {len(values) - 2} more" if len(values) > 2 else "")
+
+    out = {"os_version": f"{system} {version}".strip(), "build": build, "chipset": "Apple " + few(chips) if chips else "",
+           "works_on": few(names), "identifier": few(ids)}
+    return {k: v for k, v in out.items() if v}
 
 
 def verify(path: str, size: int, sha256: str) -> str:

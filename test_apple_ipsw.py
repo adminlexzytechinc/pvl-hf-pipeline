@@ -105,6 +105,34 @@ q = os.path.join(d, "o.ipsw"); open(q, "wb").write(FILES["other"])
 ok("not an Apple" in refused(lambda: ap.verify(q, len(FILES["other"]), "")), "a zip that is no firmware is refused")
 ok("404" in refused(lambda: ap.describe(BASE + "gone/x.ipsw")), "a file Apple removed is refused")
 
+print("the Gold card's details")
+import plistlib                  # noqa: E402
+
+
+class Db:
+    def __init__(self, devices): self.devices = devices
+
+    def get(self, url, timeout=0):
+        d = self.devices.get(url.split("/")[-1][:-5])
+        if d == "down":
+            raise OSError("no answer")
+        return type("R", (), {"status_code": 200 if d else 404, "json": lambda s: d})()
+
+
+def card(version, ids, devices):
+    m = plistlib.dumps({"ProductVersion": version, "ProductBuildVersion": "22C152", "SupportedProductTypes": ids})
+    return ap.facts(lambda n: m, Db(devices))
+
+
+ok(card("15.8.8", ["iPhone9,1", "iPhone9,3"], {"iPhone9,1": {"name": "iPhone 7 (CDMA)", "soc": "A10"}, "iPhone9,3": {"name": "iPhone 7 (GSM)", "soc": ["A10"]}})
+   == {"os_version": "iOS 15.8.8", "build": "22C152", "chipset": "Apple A10", "works_on": "iPhone 7", "identifier": "iPhone9,1, iPhone9,3"}, "two variants, one name")
+c = card("18.2", ["iPad8,%d" % i for i in range(1, 5)], {"iPad8,%d" % i: {"name": "iPad Pro %d (Wi-Fi)" % i, "soc": "A12X"} for i in range(1, 5)})
+ok(c["os_version"] == "iPadOS 18.2" and c["works_on"] == "iPad Pro 1, iPad Pro 2 + 2 more" and c["identifier"] == "iPad8,1, iPad8,2 + 2 more", "many iPads are shortened", c)
+ok(card("10.3.4", ["iPad3,4"], {})["os_version"] == "iOS 10.3.4", "old iPads ran iOS")
+ok(card("18.2", ["iPhone17,3"], {"iPhone17,3": "down"}) == {"os_version": "iOS 18.2", "build": "22C152", "identifier": "iPhone17,3"}, "names are left out when the list does not answer")
+ok(card("18.2", ["../x", "iPhone1,1/.."], {}) == {"os_version": "18.2", "build": "22C152"}, "false model names are not used")
+ok(ap.facts(lambda n: b"junk") == {}, "an unreadable file gives no details and no error")
+
 print("the whole job")
 os.environ.update(FILE_ID=ap.file_id(U), SOURCE_TYPE="apple", SOURCE_URL=U, FILE_NAME="download", BUILD_ID="t",
                   SERVE_TIME_BRANDING="true", EXCLUDE_PATTERNS="*.plist")
@@ -121,7 +149,7 @@ ap.describe = lambda url: real_d(BASE + "good/x")
 ap.download = lambda url, *a: real_g(BASE + "good/x", *a)
 w.main()
 ok(stored == [(ap.file_id(U) + "/iPhone17,3_18.2_22C152_Restore.ipsw", FILES["good"])], "stored unchanged under Apple's name")
-ok(sent and sent[0][0][0] == sent[0][0][2] and sent[0][0][1] == len(FILES["good"]) and sent[0][1] == {"key_name": ""}, "reported once for everybody", sent)
+ok(sent and sent[0][0][0] == sent[0][0][2] and sent[0][0][1] == len(FILES["good"]) and sent[0][1]["key_name"] == "" and "fw_facts" in sent[0][1], "reported once for everybody", sent)
 w.FILE_ID = "apl_" + "0" * 40
 ok(refused(lambda: None) == "" and not errors, "no error so far", errors)
 try:

@@ -2248,9 +2248,12 @@ def store_apple_file():
         report_progress("processing", 82, "Checking the file...", force=True)
         sha = apple_ipsw.verify(path, info["size"], info["sha256"])
         print(f"  SHA-256: {sha} ({'same as Apple gives' if info['sha256'] else 'Apple gives none for this file'})")
+        with zipfile.ZipFile(path) as z:
+            card = apple_ipsw.facts(z.read)
+        print(f"  Details: {card}")
         hf_url = upload_to_hf(path, f"{FILE_ID}/{name}")
         # One copy for everybody, never branded. No name to match on: two versions would look alike.
-        report_complete(hf_url, info["size"], hf_url, info["size"], key_name="")
+        report_complete(hf_url, info["size"], hf_url, info["size"], key_name="", fw_facts=card)
     except Exception as e:
         traceback.print_exc()
         report_error(f"Build failed: {e}")
