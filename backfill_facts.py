@@ -32,7 +32,9 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apple_ipsw                              # noqa: E402
 import firmware_facts                          # noqa: E402
+import nested_archive                          # noqa: E402
 import payload_reader                          # noqa: E402
+import rar_inside                              # noqa: E402
 from remote_zip import RemoteZip, RemoteZipError   # noqa: E402
 
 FIELDS = ("android", "security_patch", "chipset", "model", "storage", "bootloader",
@@ -65,9 +67,24 @@ def read_facts(url, token):
     if url.lower().endswith(".ipsw"):
         return apple_ipsw.facts(rz.read)
     names = [e["name"] for e in entries if not e["name"].endswith("/")]
+    # Stored before the build unpacked an archive inside the archive
+    inner = nested_archive.dominant_inner([(e["name"], e["size"]) for e in entries if not e["name"].endswith("/")])
+    if inner.lower().endswith(".rar"):
+        f = rz.open_stored(inner)
+        return rar_facts(f) if f else {}
     payload = payload_reader.read_payload([{"name": e["name"], "size": e["size"]} for e in entries])
     return firmware_facts.collect(names, lambda n, lim: rz.read(n, limit=lim), payload,
                                   opener=lambda n: rz.open_stored(n) or (rz.open_ends(n) if n.lower().endswith(".pac") else None))
+
+
+def rar_facts(f):
+    try:
+        rar = rar_inside.RarInside(f)
+    except (ValueError, IndexError) as exc:
+        print("  The .rar inside cannot be read (%s)" % exc)
+        return {}
+    return firmware_facts.collect(list(rar.files), lambda n, lim: rar.read(n, lim),
+                                  payload_reader.read_payload(rar.entries()))
 
 
 def report(site, secret, file_id, facts):

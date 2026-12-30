@@ -34,6 +34,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install requests
+      # For files stored as a .rar inside the zip
+      - run: sudo apt-get update && sudo apt-get install -y unrar
       - name: Read details
         env:
           SITE_URL: ${{ inputs.site_url }}
