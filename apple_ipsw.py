@@ -25,6 +25,9 @@ WAIT = 5
 
 def file_name(url: str) -> str:
     """Apple's file name from its address, or '' when it is not an .ipsw on Apple's own servers."""
+    # Spaces, line breaks, "\\" and "@" are read differently by different programs: no real address of Apple's has them
+    if re.search(r"[^!-~]|[\\@]", url or ""):
+        return ""
     try:
         p = urllib.parse.urlsplit(url or "")
         port = p.port

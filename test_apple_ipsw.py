@@ -77,7 +77,9 @@ ok(ap.file_id(U.replace("updates.", "updates-http.")) == ap.file_id(U), "same fi
 ok(ap.file_id(U.replace("22C152", "22C161")) != ap.file_id(U), "another build: another id")
 for bad in ("http" + U[5:], U.replace("cdn-apple.com", "cdn-apple.com.evil.com"), U.replace("updates.cdn-apple", "evilcdn-apple"),
             "https://x@updates.cdn-apple.com/a.ipsw", "https://updates.cdn-apple.com:8443/a.ipsw", "https://www.apple.com/a.ipsw",
-            "https://updates.cdn-apple.com/a.zip", "https://updates.cdn-apple.com/..%2Fa.ipsw", "https://updates.cdn-apple.com:x/a.ipsw", ""):
+            "https://updates.cdn-apple.com/a.zip", "https://updates.cdn-apple.com/..%2Fa.ipsw", "https://updates.cdn-apple.com:x/a.ipsw",
+            "https://evil.com\tupdates.cdn-apple.com/a.ipsw", "https://updates.cdn-apple.com\n/a.ipsw", "https://evil.com\\@updates.cdn-apple.com/a.ipsw",
+            "https://@updates.cdn-apple.com/a.ipsw", ""):
     ok(ap.file_name(bad) == "", "refused: " + (bad or "(empty)"))
 
 print("download")
