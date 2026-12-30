@@ -140,6 +140,11 @@ def samsung_bootloader(build_code):
     return c if c.isdigit() else str(ord(c) - ord('A') + 10)
 
 
+# Stamped on every report. The backfill's "refresh" re-reads files without it;
+# pvl-gold-card.php asks for the same number.
+READER = '2'
+
+
 def collect(names, read, payload=None, opener=None, declared=True):
     """
     names    every member path in the archive

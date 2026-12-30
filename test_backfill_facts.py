@@ -162,6 +162,14 @@ wf = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.github', 'w
           encoding='utf-8').read()
 ok('recheck:' in wf and 'ARGS="$ARGS --recheck"' in wf, 'the Actions form has a recheck box')
 
+print("\n== Refresh ==")
+STATE['todo'] = []
+bf.main(['--dry-run', '--refresh'])
+ok(STATE['todo'][0].get('refresh') is True and 'recheck' not in STATE['todo'][0], 'only --refresh asks for files read before the current reader')
+ok(all(r['fw_facts'].get('reader') == bf.firmware_facts.READER and r['fw_facts'].get('merge') == '1' for r in rep.values()),
+   'every report carries the reader number and is added to what WordPress has')
+ok('refresh:' in wf and 'ARGS="$ARGS --refresh"' in wf, 'the Actions form has a refresh box')
+
 srv.shutdown()
 print("\n%d passed, %d failed\n" % (PASS, FAIL))
 sys.exit(0 if FAIL == 0 else 1)

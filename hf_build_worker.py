@@ -515,7 +515,7 @@ def report_complete(hf_url: str, file_size: int, hf_url_clean: str = "", file_si
         if fw_facts:
             # ADDED 2026-09-26: the Gold card's details, read from inside
             # the firmware (firmware_facts.py). Older WordPress ignores it.
-            payload["fw_facts"] = fw_facts
+            payload["fw_facts"] = dict(fw_facts, reader=firmware_facts.READER)
         requests.post(CALLBACK_URL, json=payload, timeout=10)
     except Exception:
         pass

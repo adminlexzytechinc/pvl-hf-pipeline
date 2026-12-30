@@ -19,6 +19,10 @@ on:
         description: 'Also re-read files an earlier run found nothing in (true/false)'
         required: false
         default: 'false'
+      refresh:
+        description: 'Read every stored file again for new details: NFC, sensors, SIM, region (true/false)'
+        required: false
+        default: 'false'
       site_url:
         description: 'Your site'
         required: false
@@ -45,8 +49,10 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           DRY_RUN: ${{ inputs.dry_run }}
           RECHECK: ${{ inputs.recheck }}
+          REFRESH: ${{ inputs.refresh }}
         run: |
           ARGS="--limit ${LIMIT:-50}"
           if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ "$RECHECK" = "true" ]; then ARGS="$ARGS --recheck"; fi
+          if [ "$REFRESH" = "true" ]; then ARGS="$ARGS --refresh"; fi
           python -u backfill_facts.py $ARGS

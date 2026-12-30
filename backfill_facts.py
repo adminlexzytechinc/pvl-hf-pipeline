@@ -22,6 +22,7 @@ Run from GitHub Actions ("Backfill Gold card details"), or locally:
 """
 
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -38,17 +39,21 @@ import rar_inside                              # noqa: E402
 from remote_zip import RemoteZip, RemoteZipError   # noqa: E402
 
 FIELDS = ("android", "security_patch", "chipset", "model", "storage", "bootloader",
-          "os_version", "build", "works_on", "identifier")
+          "os_version", "build", "works_on", "identifier",
+          "nfc", "fingerprint", "dual_sim", "region")
+READERS = 4
 
 
 def ajax(site):
     return site.rstrip("/") + "/wp-admin/admin-ajax.php"
 
 
-def todo(site, secret, limit, recheck=False):
+def todo(site, secret, limit, recheck=False, refresh=False):
     body = {"secret": secret, "limit": limit}
     if recheck:
         body["recheck"] = True
+    if refresh:
+        body["refresh"] = True
     r = requests.post(ajax(site) + "?action=pvl_facts_todo", json=body, timeout=60)
     r.raise_for_status()
     body = r.json()
@@ -90,7 +95,9 @@ def rar_facts(f):
 def report(site, secret, file_id, facts):
     r = requests.post(ajax(site) + "?action=pvl_build_progress", json={
         "build_id": "backfill", "file_id": file_id, "secret": secret,
-        "stage": "facts", "percent": 100, "message": "Gold card details", "fw_facts": facts,
+        "stage": "facts", "percent": 100, "message": "Gold card details",
+        # merge: WordPress adds this reading to what it has
+        "fw_facts": dict(facts, reader=firmware_facts.READER, merge="1"),
     }, timeout=30)
     return r.ok
 
@@ -101,6 +108,8 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="read and print, send nothing")
     ap.add_argument("--recheck", action="store_true",
                     help="also re-read files an earlier run found nothing in")
+    ap.add_argument("--refresh", action="store_true",
+                    help="re-read every file read before the current reader; adds, never removes")
     args = ap.parse_args(argv)
 
     site = os.environ.get("SITE_URL", "https://lexzytechinc.com")
@@ -113,14 +122,16 @@ def main(argv=None):
     if not secret:
         sys.exit("BUILD_CALLBACK_SECRET is not set")
 
-    files = todo(site, secret, args.limit, args.recheck)
-    print("%d stored file(s) without Gold card details" % len(files))
+    files = todo(site, secret, args.limit, args.recheck, args.refresh)
+    print("%d stored file(s) %s" % (len(files), "to read" if args.refresh else "without Gold card details"))
     done = empty = missing = failed = 0
-    for f in files:
-        fid, url = f.get("file_id"), f.get("hf_path")
+    pool = concurrent.futures.ThreadPoolExecutor(READERS)
+    reads = [pool.submit(read_facts, f.get("hf_path"), token_for(f.get("repo_slug"), accounts, fallback)) for f in files]
+    for f, read in zip(files, reads):
+        fid = f.get("file_id")
         label = f.get("file_name") or fid
         try:
-            facts = read_facts(url, token_for(f.get("repo_slug"), accounts, fallback))
+            facts = read.result()
         except RemoteZipError as e:
             if "returned 404" in str(e):
                 missing += 1
