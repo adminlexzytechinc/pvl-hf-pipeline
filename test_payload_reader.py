@@ -274,5 +274,12 @@ ok(f['board_code'] == 'P586A',
    'a non-H board code is read positionally (/H\\d+/ would have failed)',
    f.get('board_code'))
 
+print('\n== Samsung models with and without a letter at the end ==')
+for build, model in (('X730XXU4AZA7', 'X730'), ('X133DXU1BYK3', 'X133'), ('X920ZCS2AXJ7', 'X920'),
+                     ('A366EXXU5AZC1', 'A366E'), ('S948NKSU1AZCF', 'S948N'), ('S906U1UES5CWK1', 'S906U'),
+                     ('I337MVLUGNC1', 'I337M'), ('E300SKSUHNE1', 'E300S')):
+    f = read_payload([p + '_' + build + '.tar.md5' for p in ('AP', 'BL', 'CP')])
+    ok(f.get('model_code') == model, build + ' is ' + model, f.get('model_code'))
+
 print('\n%d passed, %d failed\n' % (PASS, FAIL))
 sys.exit(0 if FAIL == 0 else 1)

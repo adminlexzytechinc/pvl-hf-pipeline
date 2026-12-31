@@ -148,7 +148,9 @@ CONTAINERS = [
 # Samsung encodes the region in the CSC filename and the model in the leading
 # token: CSC_OLM_G556BOLM2AXD2.tar.md5 -> region OLM, model prefix G556B.
 RE_SAMSUNG_CSC = re.compile(r'^(?:HOME_)?CSC_([A-Z]{3})_', re.I)
-RE_SAMSUNG_PART = re.compile(r'^(?:AP|BL|CP|CSC|HOME_CSC)_([A-Z]\d{3}[A-Z]?)', re.I)
+# A letter after the digits is the model's own (A366E + XXU...), unless what follows it
+# only makes sense as the build with that letter in front: X730XXU4AZA7 is X730, not X730X.
+RE_SAMSUNG_PART = re.compile(r'^(?:AP|BL|CP|CSC|HOME_CSC)_([A-Z]\d{3}(?:[A-Z](?:(?=KSU)|(?![A-Z][US][0-9A-Z]{4,5}(?:[_.\-]|$))))?)', re.I)
 
 # Qualcomm packages are identified by their flashing scaffolding, not by a part
 # number in a filename.
